@@ -17,6 +17,7 @@ dependencies = [
 
 [tool.setuptools.packages.find]
 where = ["src"]
+include = ["complyr*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

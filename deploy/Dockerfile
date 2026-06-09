@@ -2,6 +2,9 @@ FROM python:3.13-slim
 
 WORKDIR /app
 
+# Install Node.js for MCP server runtime (npx)
+RUN apt-get update -qq && apt-get install -y -qq nodejs npm && rm -rf /var/lib/apt/lists/*
+
 # Install uv for package management
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
 

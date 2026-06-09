@@ -23,5 +23,5 @@ steps:
       - "--min-instances=1"
       - "--no-cpu-throttling"
       - "--cpu-boost"
-      - "--set-env-vars=COMPLYR_HOME=/app,GOOGLE_CLOUD_PROJECT=$PROJECT_ID,GOOGLE_GENAI_USE_VERTEXAI=true"
+      - "--set-env-vars=COMPLYR_HOME=/app,GOOGLE_CLOUD_PROJECT=$PROJECT_ID,GOOGLE_GENAI_USE_VERTEXAI=true,GOOGLE_CLOUD_LOCATION=us-central1"
       - "--timeout=600"
