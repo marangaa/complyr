@@ -2,7 +2,7 @@ FROM python:3.13-slim
 
 WORKDIR /app
 
-# Install Node.js for MCP server runtime (npx)
+# Install Node.js for MCP server runtime (npx, used on Cloud Run where Docker is unavailable)
 RUN apt-get update -qq && apt-get install -y -qq nodejs npm && rm -rf /var/lib/apt/lists/*
 
 # Install uv for package management

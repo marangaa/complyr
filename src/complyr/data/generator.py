@@ -98,21 +98,35 @@ Real-world examples of good field names for reference:
 def _generate_schema_via_llm(domain: str) -> DomainSchemas:
     """Call Gemini with response_schema to generate a domain schema.
 
-    Raises RuntimeError if GEMINI_API_KEY is not set or the call fails.
+    Supports Vertex AI (preferred) or Gemini Developer API.
+    Vertex AI is used when GOOGLE_GENAI_USE_VERTEXAI=true.
+    Falls back to GEMINI_API_KEY if set.
     """
-    api_key = os.environ.get("GEMINI_API_KEY")
-    if not api_key:
-        raise RuntimeError(
-            "GEMINI_API_KEY not set. The LLM-powered schema generator requires "
-            "a valid Gemini API key. Set GEMINI_API_KEY in your environment."
-        )
-
     from google import genai
 
-    client = genai.Client(api_key=api_key)
+    use_vertex = os.environ.get("GOOGLE_GENAI_USE_VERTEXAI", "").lower() == "true"
+    api_key = os.environ.get("GEMINI_API_KEY")
+
+    if use_vertex:
+        project = os.environ.get("GOOGLE_CLOUD_PROJECT")
+        location = os.environ.get("GOOGLE_CLOUD_LOCATION", "global")
+        if not project:
+            raise RuntimeError(
+                "GOOGLE_CLOUD_PROJECT not set. Required when using Vertex AI. "
+                "Set it in your .env or environment."
+            )
+        client = genai.Client(vertexai=True, project=project, location=location)
+    elif api_key:
+        client = genai.Client(api_key=api_key)
+    else:
+        raise RuntimeError(
+            "No authentication method available. Set GOOGLE_GENAI_USE_VERTEXAI=true "
+            "with GOOGLE_CLOUD_PROJECT, or set GEMINI_API_KEY."
+        )
+
     prompt = _build_llm_prompt(domain)
     response = client.models.generate_content(
-        model="gemini-2.0-flash-001",
+        model="gemini-3.1-pro-preview",
         contents=prompt,
         config={
             "response_mime_type": "application/json",
@@ -270,7 +284,8 @@ def generate_dataset(
     """Generate a synthetic dataset for a given compliance domain.
 
     Calls Gemini with response_schema to generate realistic schemas,
-    then fills values with faker. Requires GEMINI_API_KEY.
+    then fills values with faker. Uses Vertex AI (preferred) or
+    Gemini Developer API key for auth.
 
     Args:
         domain: Domain name (healthcare, fintech, ecommerce, hr, education, government).

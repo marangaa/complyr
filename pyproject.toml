@@ -7,7 +7,7 @@ requires-python = ">=3.13"
 dependencies = [
     "faker>=40.21.0",
     "fastapi>=0.136.3",
-    "google-adk>=2.2.0",
+    "google-adk[db]>=2.2.0",
     "mcp>=1.27.2",
     "pymongo>=4.17.0",
     "python-dotenv>=1.2.2",

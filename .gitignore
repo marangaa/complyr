@@ -13,6 +13,9 @@ reports/
 audit.jsonl
 csfle/key.json
 
+# Node.js / npm artifacts
+node_modules/
+
 # IDE
 .vscode/
 .idea/

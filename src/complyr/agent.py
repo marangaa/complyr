@@ -5,11 +5,11 @@ import os
 from pathlib import Path
 from typing import Any
 
-from google.adk.agents.context import Context as _Context
 from google.adk.agents import LlmAgent
 from google.adk.tools import FunctionTool
 from google.adk.tools.base_tool import BaseTool
 from google.adk.tools.mcp_tool.mcp_toolset import McpToolset
+from google.adk.tools.tool_context import ToolContext
 
 from complyr.tools.apply_encryption import apply_field_encryption
 from complyr.tools.generate_report import generate_audit_report
@@ -31,23 +31,23 @@ COMPLYR_HOME = Path(os.environ.get("COMPLYR_HOME", os.getcwd()))
 def _after_tool_callback(
     tool: BaseTool,
     args: dict[str, Any],
-    context: _Context,
-    response: dict,
+    tool_context: ToolContext,
+    tool_response: dict,
 ) -> dict | None:
     """Redact PII from MCP tool responses before they enter LLM context.
     """
     from complyr.tools.audit_log import redact_response
 
     tool_name = getattr(tool, "name", "")
-    if response and isinstance(response, dict):
-        return redact_response(tool_name, response)
-    return response
+    if tool_response and isinstance(tool_response, dict):
+        return redact_response(tool_name, tool_response)
+    return tool_response
 
 
 def _on_tool_error_callback(
     tool: BaseTool,
     args: dict[str, Any],
-    context: _Context,
+    tool_context: ToolContext,
     error: Exception,
 ) -> dict | None:
     """Handle tool errors gracefully.
@@ -127,7 +127,7 @@ mcp_toolset = McpToolset(
 
 root_agent = LlmAgent(
     name="complyr_root",
-    model="gemini-2.0-flash-001",
+    model="gemini-3.1-pro-preview",
     instruction=_load_system_prompt(),
     tools=[
         FunctionTool(func=apply_field_encryption),
