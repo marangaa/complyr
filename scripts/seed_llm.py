@@ -1,46 +1,72 @@
-"""Seed Docker MongoDB with LLM-generated test data via Vertex AI."""
+"""Seed MongoDB with LLM-generated test data for demo companies.
 
+Usage:
+    python scripts/seed_llm.py --company healthfirst --patients 10
+    python scripts/seed_llm.py --company paystream --customers 10
+    python scripts/seed_llm.py --company all --patients 10
+"""
+
+import argparse
 import os
-import sys
 
 from dotenv import load_dotenv
 from pymongo import MongoClient
 
 load_dotenv()
 
-DOMAIN = "healthcare"
-NUM_DOCS = 30
-DB_NAME = "complyr_test"
 MONGO_URI = os.environ.get("MONGODB_URI", "mongodb://localhost:27017")
 
 
 def main():
+    parser = argparse.ArgumentParser(description="Seed MongoDB with demo company data")
+    parser.add_argument("--company", default="healthfirst",
+                        choices=["healthfirst", "paystream", "all"],
+                        help="Company to seed (default: healthfirst)")
+    parser.add_argument("--patients", type=int, default=None,
+                        help="Target patient count for healthfirst (default: 200)")
+    parser.add_argument("--customers", type=int, default=None,
+                        help="Target customer count for paystream (default: 200)")
+    args = parser.parse_args()
+
     from complyr.data.generator import generate_dataset
 
     print(f"Connecting to MongoDB at {MONGO_URI}")
-    client = MongoClient(MONGO_URI)
-    client.admin.command("ping")
+    c = MongoClient(MONGO_URI)
+    c.admin.command("ping")
     print("  Connection OK")
+    c.close()
 
-    print(f"Dropping existing '{DB_NAME}' database...")
-    client.drop_database(DB_NAME)
+    companies = ["healthfirst", "paystream"] if args.company == "all" else [args.company]
 
-    print(f"Generating {DOMAIN} dataset ({NUM_DOCS} docs per collection) via Gemini...")
-    result = generate_dataset(domain=DOMAIN, num_docs=NUM_DOCS, output_dir=None)
+    for company in companies:
+        db_name = f"complyr_{company}"
+        num_root = args.patients if company == "healthfirst" else args.customers
 
-    db = client[DB_NAME]
-    for coll_name, docs in result.items():
-        if docs:
-            db[coll_name].insert_many(docs)
-            print(f"  Inserted {len(docs)} docs into '{coll_name}'")
+        print(f"\n{'='*50}")
+        print(f"Seeding: {company} -> {db_name}")
+        print(f"{'='*50}")
 
-    collections = db.list_collection_names()
-    print(f"\nDatabase '{DB_NAME}' seeded with collections: {collections}")
-    for coll in collections:
-        print(f"  {coll}: {db[coll].count_documents({})} documents")
+        c = MongoClient(MONGO_URI)
+        c.drop_database(db_name)
+        c.close()
 
-    client.close()
-    print("\nDone.")
+        generate_dataset(
+            company=company,
+            num_root=num_root,
+            mongo_uri=MONGO_URI,
+            db_name=db_name,
+            drop_existing=False,
+        )
+
+    print(f"\nDone. Databases seeded:")
+    c = MongoClient(MONGO_URI)
+    for db_name in sorted(c.list_database_names()):
+        if db_name.startswith("complyr_"):
+            db = c[db_name]
+            colls = db.list_collection_names()
+            total = sum(db[coll].count_documents({}) for coll in colls)
+            print(f"  {db_name}: {len(colls)} collections, {total} docs")
+    c.close()
 
 
 if __name__ == "__main__":
