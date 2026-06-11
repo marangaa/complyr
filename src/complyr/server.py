@@ -129,6 +129,7 @@ HTML_CHAT = r"""<!DOCTYPE html>
       overflow: hidden;
       font-size: 14px;
       line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
     }
 
     /* Top bar */
@@ -141,22 +142,44 @@ HTML_CHAT = r"""<!DOCTYPE html>
       border-bottom: 1px solid var(--border);
       background: var(--surface);
       flex-shrink: 0;
+      -webkit-app-region: drag;
     }
     #topbar .brand {
       display: flex;
       align-items: center;
       gap: 8px;
       font-weight: 600;
-      font-size: 15px;
+      font-size: 14px;
       letter-spacing: -0.3px;
     }
     #topbar .brand .dot {
-      width: 7px; height: 7px;
+      width: 6px; height: 6px;
       border-radius: 50%;
       background: var(--green);
+      transition: background 0.3s ease;
     }
     #topbar .brand .dot.off { background: var(--border); }
     #topbar .brand .dot.warn { background: var(--high); }
+    #topbar .actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      -webkit-app-region: no-drag;
+    }
+    .btn-reset {
+      padding: 5px 10px;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      background: transparent;
+      color: var(--text3);
+      font-family: var(--font);
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .btn-reset:hover { color: var(--text); border-color: var(--text3); }
+    .btn-reset:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
     #mode-switcher {
       display: flex;
       background: var(--surface2);
@@ -173,15 +196,14 @@ HTML_CHAT = r"""<!DOCTYPE html>
       font-size: 12px;
       font-weight: 500;
       cursor: pointer;
-      transition: all 0.15s;
+      transition: all 0.15s ease;
     }
     #mode-switcher button.active {
       background: var(--accent-dim);
       color: var(--accent);
     }
-    #mode-switcher button:hover:not(.active) {
-      color: var(--text2);
-    }
+    #mode-switcher button:hover:not(.active) { color: var(--text2); }
+    #mode-switcher button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
     /* Main layout */
     #main {
@@ -205,12 +227,16 @@ HTML_CHAT = r"""<!DOCTYPE html>
       display: flex;
       flex-direction: column;
       gap: 16px;
+      scroll-behavior: smooth;
     }
     .msg {
       max-width: 90%;
-      animation: fadeIn 0.2s ease;
+      animation: msgIn 0.2s ease-out;
     }
-    @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+    @keyframes msgIn {
+      from { opacity: 0; transform: translateY(6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
     .msg.user {
       align-self: flex-end;
       background: var(--surface2);
@@ -284,6 +310,7 @@ HTML_CHAT = r"""<!DOCTYPE html>
       transition: border-color 0.15s;
     }
     #chat-input-area input:focus { border-color: var(--accent); }
+    #chat-input-area input:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent-dim); }
     #chat-input-area input:disabled { opacity: 0.4; }
     #chat-input-area button {
       padding: 10px 18px;
@@ -295,10 +322,12 @@ HTML_CHAT = r"""<!DOCTYPE html>
       font-size: 13px;
       font-weight: 500;
       cursor: pointer;
-      transition: opacity 0.15s;
+      transition: all 0.15s ease;
     }
     #chat-input-area button:disabled { opacity: 0.3; cursor: default; }
     #chat-input-area button:hover:not(:disabled) { opacity: 0.85; }
+    #chat-input-area button:active:not(:disabled) { transform: scale(0.98); }
+    #chat-input-area button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     #typing {
       display: none;
       padding: 2px 24px 12px;
@@ -473,9 +502,12 @@ HTML_CHAT = r"""<!DOCTYPE html>
       <span class="dot" id="status-dot"></span>
       <span>Complyr</span>
     </div>
-    <div id="mode-switcher">
-      <button class="active" data-mode="demo" onclick="switchMode('demo')">Demo</button>
-      <button data-mode="connect" onclick="switchMode('connect')">Connect your DB</button>
+    <div class="actions">
+      <button class="btn-reset" onclick="resetDemo()" title="Reseed demo databases">Reset</button>
+      <div id="mode-switcher">
+        <button class="active" data-mode="demo" onclick="switchMode('demo')">Demo</button>
+        <button data-mode="connect" onclick="switchMode('connect')">Connect your DB</button>
+      </div>
     </div>
   </div>
 
@@ -763,7 +795,7 @@ HTML_CHAT = r"""<!DOCTYPE html>
           statusDot.classList.remove('off', 'warn');
           msgInput.disabled = false;
           sendBtn.disabled = false;
-          addMsg('system', 'System ready. Try saying &quot;list databases&quot; or &quot;scan complyr_healthfirst&quot;');
+          addMsg('system', 'System ready. Try saying "list databases" or "scan complyr_healthfirst"');
           msgInput.focus();
         } else {
           statusDot.classList.add('warn');
@@ -774,6 +806,28 @@ HTML_CHAT = r"""<!DOCTYPE html>
         setTimeout(init, 2000);
       }
       loadReports();
+    }
+
+    async function resetDemo() {
+      if (!confirm('Reset both demo databases? This will re-seed fresh data.')) return;
+      chatMsgs.innerHTML = '';
+      traceBody.innerHTML = '<div class="empty-state">Resetting...</div>';
+      riskBody.innerHTML = '<div class="empty-state">No findings yet</div>';
+      traceCount.textContent = '0';
+      riskCountEl.textContent = '0';
+      traceIdx = 0;
+      allRisk = [];
+      try {
+        const r = await fetch('/reset', { method: 'POST' });
+        if (r.ok) {
+          addMsg('system', 'Demo data reset. Fresh databases seeded.');
+          addTrace('reset', 'done');
+        } else {
+          addMsg('system', 'Reset failed. Try again.');
+        }
+      } catch(e) {
+        addMsg('system', 'Reset failed: ' + e.message);
+      }
     }
     init();
 
@@ -895,6 +949,22 @@ async def get_report(filename: str):
     if not filepath.exists() or not filepath.is_file():
         raise HTTPException(status_code=404, detail="Report not found")
     return FileResponse(str(filepath), media_type="application/pdf")
+
+
+# --- Reset (for demo refresh) ---
+
+@app.post("/reset")
+async def reset_demo():
+    """Drop and re-seed both demo databases."""
+    try:
+        from complyr.data.generator import generate_dataset
+        generate_dataset(company="healthfirst", num_root=10, mongo_uri=os.environ.get("MONGODB_URI"), db_name="complyr_healthfirst", drop_existing=True)
+        generate_dataset(company="paystream", num_root=10, mongo_uri=os.environ.get("MONGODB_URI"), db_name="complyr_paystream", drop_existing=True)
+        log.info("Demo databases reset")
+        return JSONResponse({"status": "ok", "message": "Demo databases re-seeded"})
+    except Exception as e:
+        log.error("Reset failed: %s", e)
+        return JSONResponse({"status": "error", "message": str(e)}, status_code=500)
 
 
 # --- Health ---
