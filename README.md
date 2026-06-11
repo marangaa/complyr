@@ -4,8 +4,10 @@
 
 Complyr finds it, shows you the risk, fixes it with one command, and generates a report your auditor will accept.
 
-Built with Gemini (Vertex AI) and MongoDB. Runs from your terminal.
-[Google Cloud Rapid Agent Hackathon 2026](https://rapid-agent.devpost.com/) — MongoDB track.
+**Live Demo:** `https://complyr-69378957722.us-central1.run.app`
+
+Built with Gemini 3 (Vertex AI), Google Cloud Agent Builder, and MongoDB MCP.  
+[Google Cloud Rapid Agent Hackathon 2026](https://rapid-agent.devpost.com/) — MongoDB Partner Track.
 
 ---
 
