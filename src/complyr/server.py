@@ -609,11 +609,27 @@ HTML_CHAT = r"""<!DOCTYPE html>
     }
 
     function updateRisks(text) {
-      const lines = text.split('\n');
       const found = [];
-      for (const line of lines) {
-        const m = line.match(/(CRITICAL|HIGH|MEDIUM|LOW)\s*[:(]\s*(\d+)\s*[):].*?([\w.]+)/i);
-        if (m) found.push({ severity: m[1].toLowerCase(), count: m[2], field: m[3] });
+      // Strip emoji but keep the severity name: "🔴 CRITICAL (2)" -> "CRITICAL (2)"
+      const clean = text.replace(/[\u{1F300}-\u{1FAFF}]/gu, '').replace(/[\u{2600}-\u{27BF}]/gu, '');
+      // Match severity headers: "CRITICAL (2)" or "HIGH (6)"
+      const blocks = clean.split(/\n(?=\s*(?:CRITICAL|HIGH|MEDIUM|LOW)\s*\()/);
+      for (const block of blocks) {
+        const hdr = block.match(/^\s*(CRITICAL|HIGH|MEDIUM|LOW)\s*\((\d+)\)/);
+        if (!hdr) continue;
+        const sev = hdr[1].toLowerCase(), cnt = hdr[2];
+        // Grab field names from bullet lines containing `field_name` or Field: patterns
+        const fieldRe = /[`'\"](\w+)[`'\"]\s+(?:in\s+)?`?(\w+\.\w+)/gi;
+        const fields = [...block.matchAll(fieldRe)];
+        for (const f of fields) {
+          found.push({ severity: sev, count: cnt, field: f[1] + ' in ' + f[2] });
+        }
+        // If no specific fields, take the first bullet line as summary
+        if (fields.length === 0) {
+          const line = block.split('\n').filter(l => l.trim())[1] || '';
+          const name = line.replace(/^\s*[*\-•]\s*(?:Field|Fields):?\s*/i, '').replace(/[`*]/g, '').trim().slice(0, 60);
+          if (name) found.push({ severity: sev, count: cnt, field: name });
+        }
       }
       if (found.length === 0) return;
       allRisk = found;
@@ -955,16 +971,21 @@ async def get_report(filename: str):
 
 @app.post("/reset")
 async def reset_demo():
-    """Drop and re-seed both demo databases."""
-    try:
-        from complyr.data.generator import generate_dataset
-        generate_dataset(company="healthfirst", num_root=10, mongo_uri=os.environ.get("MONGODB_URI"), db_name="complyr_healthfirst", drop_existing=True)
-        generate_dataset(company="paystream", num_root=10, mongo_uri=os.environ.get("MONGODB_URI"), db_name="complyr_paystream", drop_existing=True)
-        log.info("Demo databases reset")
-        return JSONResponse({"status": "ok", "message": "Demo databases re-seeded"})
-    except Exception as e:
-        log.error("Reset failed: %s", e)
-        return JSONResponse({"status": "error", "message": str(e)}, status_code=500)
+    """Drop and re-seed both demo databases in the background."""
+    import threading
+    uri = os.environ.get("MONGODB_URI")
+
+    def _do_reset():
+        try:
+            from complyr.data.generator import generate_dataset
+            generate_dataset(company="healthfirst", num_root=10, mongo_uri=uri, db_name="complyr_healthfirst", drop_existing=True)
+            generate_dataset(company="paystream", num_root=10, mongo_uri=uri, db_name="complyr_paystream", drop_existing=True)
+            log.info("Demo databases reset complete")
+        except Exception as e:
+            log.error("Reset failed: %s", e)
+
+    threading.Thread(target=_do_reset, daemon=True).start()
+    return JSONResponse({"status": "ok", "message": "Reset started — seeding in background"})
 
 
 # --- Health ---
