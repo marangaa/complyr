@@ -1,288 +1,239 @@
-# Complyr — AI-Powered MongoDB Compliance Agent
+# Complyr
 
-**Find PII. Encrypt it. Prove compliance.**
+**You don't know what sensitive data is sitting in your MongoDB database right now.** A forgotten email field, an unencrypted SSN, years of IP addresses in a logs collection — each one is a compliance violation waiting to happen.
 
-Complyr is an AI agent that scans MongoDB databases for sensitive data (PII),
-applies field-level encryption, and generates auditor-ready compliance reports.
+Complyr finds it, shows you the risk, fixes it with one command, and generates a report your auditor will accept.
 
-Built with **Google ADK 2.2.0** + **Gemini 3.1 Pro preview** (via Vertex AI)
-and the **MongoDB MCP server** (Docker). Submitted to the
-[Google Cloud Rapid Agent Hackathon 2026](https://rapid-agent.devpost.com/)
-— MongoDB partner track.
+Built with Gemini (Vertex AI) and MongoDB. Runs from your terminal.
+[Google Cloud Rapid Agent Hackathon 2026](https://rapid-agent.devpost.com/) — MongoDB track.
+
+---
+
+## The Problem
+
+Companies store sensitive data in MongoDB without knowing it:
+- Customer emails in a `users` collection, never encrypted
+- SSNs and credit card numbers saved by mistake
+- Medical records without proper protections
+
+The fines are real:
+- GDPR: up to 4% of revenue or EUR 20 million
+- HIPAA: up to $1.9 million per year
+- PCI-DSS: $5K to $100K per month
+
+Today most companies either hire a compliance auditor ($100K+/year) or hope nobody notices. Neither works well.
+
+## What Complyr Does
+
+1. **Connects** to your MongoDB database
+2. **Scans** every collection to find sensitive fields
+3. **Explains** the risk with specific regulations and why each field matters
+4. **Encrypts** sensitive fields with one command
+5. **Generates** a PDF report your auditor can review
+
+It works continuously, not once a year. And it works from your terminal — no dashboard, no configuration wizard, no training needed.
+
+---
+
+## Quick Start
+
+### You'll Need
+
+- Python 3.13+
+- Docker Desktop
+- A Google Cloud account with Vertex AI enabled
+
+### Setup
+
+```bash
+# Install dependencies
+pip install -e .
+
+# Set up your credentials
+cp .env.example .env
+# Add your GOOGLE_CLOUD_PROJECT to .env
+
+# Start MongoDB
+docker run -d --name complyr -p 27017:27017 \
+  mongodb/mongodb-enterprise-server:8.3-ubi9-slim
+
+# Seed test data (115 healthcare documents across 10 collections)
+python scripts/seed_llm.py --patients 10
+
+# Run a scan
+python scripts/chat.py "scan the database"
+```
+
+### Terminal Chat
+
+```bash
+python scripts/chat.py
+```
+
+Type commands at the `>>>` prompt:
+
+```
+>>> scan the database
+>>> fix CRITICAL
+>>> generate report
+>>> exit
+```
+
+See `scripts/chat.py --help` for one-shot mode.
 
 ---
 
 ## How It Works
 
-### The 5-Step PII Classification Workflow
+When you ask Complyr to scan a database, it works through 5 steps — each visible to you:
 
-Unlike regex-based scanners, Complyr uses LLM reasoning to classify sensitive
-data. The agent follows a visible step-by-step workflow:
+1. **Lists what's there** — fetches field names, types, and real sample values from your collections
+2. **Figures out the context** — determines what kind of data this is (healthcare records, financial data, customer lists)
+3. **Classifies each field** — explains why it's sensitive and what regulation applies
+4. **Summarizes the risk** — groups findings by how serious they are
+5. **Recommends what to do** — tells you exactly what to encrypt and in what order
 
-| Step | What happens |
-|------|-------------|
-| **1. Schema Review** | Agent calls `fetch_schema` to get field names, types, sample values, null percentages |
-| **2. Domain Inference** | Agent reasons about the database context ("this is healthcare because field names include mrn, diagnosis_codes...") |
-| **3. Per-Field Classification** | Agent examines each field, explains why it is/isn't PII, cites specific regulations |
-| **4. Risk Summary** | Agent groups findings by severity (CRITICAL / HIGH / MEDIUM / LOW) |
-| **5. Recommendations** | Agent suggests encryption targets and remediation order |
+Each classification names the specific regulation (HIPAA Privacy Rule, PCI-DSS 4.0 Req 3.4, GDPR Art. 32, CCPA §1798.140).
 
-The agent cites specific regulations in every classification (HIPAA Privacy Rule,
-PCI-DSS 4.0 Req 3.4, GDPR Art. 32, CCPA §1798.140).
-
-### Tools
-
-| Tool | What it does | Transport |
-|------|-------------|-----------|
-| **MongoDB MCP tools** (13) | Read-only DB exploration (list databases, collections, schemas, find, aggregate) | `docker run --rm -i` via ADK McpToolset |
-| **`fetch_schema`** | Raw schema metadata for one collection (no PII classification) | pymongo (direct) |
-| **`fetch_db_schema`** | Schema for all collections in a database | pymongo (direct) |
-| **`apply_field_encryption`** | CSFLE field-level encryption (local KMS for dev) | pymongo + AutoEncryptionOpts |
-| **`generate_report`** | PDF compliance report from JSONL audit log | reportlab |
-
-### PII Redaction Layer
-
-When MCP tools (`find`, `aggregate`, `export`) return documents with PII fields,
-the `after_tool_callback` redacts sensitive values (email, ssn, phone, etc.)
-before they enter the LLM context window. The raw read is logged to the audit
-trail for compliance evidence.
-
-### Audit Trail
-
-Every action (scan, encryption, report generation, raw read, tool error) is
-appended to a JSONL audit log (`audit.jsonl`). This log is the compliance
-deliverable — it proves what the agent did and when.
-
-## Quick Start
-
-### Prerequisites
-
-- Python 3.13+, `uv` package manager
-- Docker Desktop (for MongoDB Enterprise + MCP server)
-- Vertex AI credentials OR a GEMINI_API_KEY
-
-### Setup
-
-```bash
-# 1. Install dependencies
-uv sync
-
-# 2. Configure environment
-cp .env.example .env
-# Edit .env — set GOOGLE_CLOUD_PROJECT or GEMINI_API_KEY
-
-# 3. Start MongoDB (Docker Enterprise — CSFLE-capable)
-docker run -d --name complyr -p 27017:27017 \
-  mongodb/mongodb-enterprise-server:8.3-ubi9-slim
-
-# 4. (Optional) Seed test data
-uv run python scripts/seed_llm.py
-
-# 5. Start the web UI
-uv run uvicorn complyr.server:app --host 0.0.0.0 --port 8080
-```
-
-Open http://localhost:8080 and chat with the agent.
-
-### Example conversation
+### Example Output
 
 ```
-You: scan complyr_test
+>>> scan the database
 
-Agent: STEP 1 — Schema Review
-       I found 3 collections in complyr_test:
-       - patients (30 docs, 24 fields)
-       - clinical_encounters (30 docs, 18 fields)
-       - insurance_claims (30 docs, 15 fields)
+CRITICAL: ssn (in patients) — PCI-DSS 4.0 Req 3.4, GDPR Art. 87
+HIGH:     mrn, email, phone, diagnosis_codes, icd_code — HIPAA Privacy Rule
+MEDIUM:   first_name, last_name, address, date_of_birth — GDPR Art. 4
 
-       STEP 2 — Domain Inference
-       This is a HIPAA-regulated healthcare database because:
-       - 'mrn' is a Medical Record Number
-       - 'diagnosis_codes' stores ICD-10 codes
-       - 'insurance_id' indicates insurance/billing
-       - 'attending_npi' is a National Provider Identifier
-
-       STEP 3 — Per-Field Classification
-       CRITICAL: ssn in patients — PCI-DSS 4.0 Req 3.4
-       HIGH:     diagnosis_codes, medications, insurance_id, email, phone
-       MEDIUM:   date_of_birth, address, emergency_contact_phone
-
-       STEP 4 — Risk Summary
-       CRITICAL (1): ssn
-       HIGH (5): diagnosis_codes, medications, insurance_id, email, phone
-       MEDIUM (3): date_of_birth, address, emergency_contact_phone
-
-       STEP 5 — Recommendations
-       Type 'fix HIGH' to encrypt all high-severity findings.
-       Type 'report' to download a compliance report.
+Type 'fix CRITICAL' to encrypt the ssn field now.
+Type 'fix HIGH' to encrypt all high-severity findings.
+Type 'report' to generate a compliance report.
 ```
+
+---
 
 ## Architecture
 
 ```
-┌─ User ──────────────────────────────────────┐
-│  Browser → FastAPI + htmx                    │
-│           (POST /chat, SSE streaming)        │
-└──────────────────────┬───────────────────────┘
-                       │
-          ADK 2.2 Runner + InMemorySessionService
-                       │
-┌──────────────────────▼───────────────────────┐
-│  LlmAgent (gemini-3.1-pro-preview, Vertex AI) │
-│                                              │
-│  ┌────────────┬──────────────┬──────────────┐ │
-│  │ MCP Tools  │ FunctionTools│  Callbacks   │ │
-│  │ (Docker)   │ (4x)         │              │ │
-│  ├────────────┼──────────────┼──────────────┤ │
-│  │ list-      │ fetch_schema │ after_tool   │ │
-│  │ databases  │ fetch_db_    │   (PII       │ │
-│  │ list-      │   schema     │    redact)   │ │
-│  │ collections│ apply_field_ │ on_tool_     │ │
-│  │ collection-│   encryption │   error      │ │
-│  │ schema     │ generate_    │   (graceful  │ │
-│  │ find       │   report     │    handling) │ │
-│  │ aggregate  │              │              │ │
-│  │ count      │              │              │ │
-│  └─────┬──────┴──────────────┴──────────────┘ │
-└────────┼──────────────────────────────────────┘
-         │
-┌────────▼──────────────────────────────┐
-│  docker run --rm -i                    │
-│  mongodb/mongodb-mcp-server:latest     │
-│  --readOnly                            │
-│  (ephemeral container per session)     │
-└────────┬──────────────────────────────┘
-         │ host.docker.internal:27017
-┌────────▼──────────────────────────────┐
-│  MongoDB Enterprise (Docker)           │
-│  Container: complyr, port 27017       │
-│  CSFLE-capable for local dev          │
-└───────────────────────────────────────┘
+You (terminal) → chat.py
+                   │
+          ADK Runner (orchestration)
+                   │
+        ┌──────────┼──────────┐
+        │          │          │
+    Gemini      MCP Tools   Custom Tools
+  (Vertex AI)   (Docker)    (pymongo)
+        │          │          │
+        │     MongoDB MCP   Schema fetch
+        │     read-only     Encryption
+        │          │       Report generation
+        │          │          │
+        └──────────┴──────────┘
+                   │
+          MongoDB Enterprise
+          (Docker, port 27017)
 ```
 
-## Docker Container Layout
+- **Gemini (Vertex AI)**: Reasons about what data is sensitive and why
+- **MCP server** (Docker container): Gives the agent read access to MongoDB
+- **pymongo** (direct): Handles schema fetching and field encryption
+- **Reports**: Generated as PDF files from the audit log
 
-| Container | Image | Purpose | Ports |
-|-----------|-------|---------|-------|
-| `complyr` | `mongodb/mongodb-enterprise-server:8.3` | Target MongoDB database | `27017` |
-| *(ephemeral)* | `mongodb/mongodb-mcp-server:latest` | MCP server (auto-created by ADK) | none (stdio) |
+---
 
-The MCP server container is ephemeral — ADK spawns it via `docker run --rm -i`
-when the agent needs database access, and it auto-removes on disconnect.
+## Test Data
+
+The database comes pre-seeded with realistic healthcare documents across 10 collections:
+
+`patients`, `providers`, `encounters`, `conditions`, `medications`, `observations`, `immunizations`, `allergies`, `imaging_studies`, `claims`
+
+To seed with a different number of patients (others scale automatically):
 
 ```bash
-# Start MongoDB
-docker run -d --name complyr -p 27017:27017 \
-  mongodb/mongodb-enterprise-server:8.3-ubi9-slim
-
-# List running containers
-docker ps
-
-# Clean up stale containers (non-complyr)
-docker ps -a --format "{{.Names}}" | Where-Object { $_ -ne "complyr" } \
-  | ForEach-Object { docker stop $_; docker rm $_ }
-
-# Stop everything
-docker stop complyr
+python scripts/seed_llm.py --patients 10    # ~115 docs
+python scripts/seed_llm.py --patients 200   # ~2300 docs
 ```
 
-## Test Data Generator
+---
 
-```bash
-# Option A: Faker-based (fast, 900 docs, 3 collections)
-uv run python scripts/seed.py
-
-# Option B: LLM-powered (realistic schemas via Gemini, 90 docs)
-uv run python scripts/seed_llm.py
-```
-
-The LLM-powered generator uses Gemini with `response_schema=DomainSchemas`
-(Pydantic) to generate realistic MongoDB schemas per domain, then fills values
-with faker. Supports: `healthcare`, `fintech`, `ecommerce`, `hr`, `education`,
-`government`.
-
-## Project Structure
+## Project Files
 
 ```
 complyr/
-├── pyproject.toml                   # uv-managed, src/ layout
-├── .env.example                     # Template for .env
-├── .gitignore
 ├── src/complyr/
-│   ├── agent.py                     # LlmAgent (4 FunctionTools + MCP + callbacks)
-│   ├── server.py                    # FastAPI + ADK Runner + htmx UI
-│   ├── prompts/system.txt           # 5-step reasoning workflow
+│   ├── agent.py              # Agent definition and tool wiring
+│   ├── server.py             # FastAPI server with SSE streaming
+│   ├── prompts/system.txt    # 5-step classification procedure
 │   ├── data/
-│   │   ├── models.py                # Pydantic models for Gemini response_schema
-│   │   └── generator.py             # LLM schema generator + faker values
+│   │   ├── models.py         # Pydantic document models
+│   │   └── generator.py      # Gemini-powered test data generator
 │   └── tools/
-│       ├── pii_scanner.py           # Schema fetcher (no regex)
-│       ├── mcp_config.py            # Docker-based MCP connection (StdioConnectionParams)
-│       ├── apply_encryption.py      # CSFLE field-level encryption
-│       ├── audit_log.py             # JSONL audit trail + PII redaction
-│       └── generate_report.py       # PDF reports (reportlab)
+│       ├── pii_scanner.py    # Schema metadata fetcher
+│       ├── mcp_config.py     # Docker-based MCP connection
+│       ├── apply_encryption.py  # CSFLE field encryption
+│       ├── audit_log.py      # JSONL audit trail and PII redaction
+│       └── generate_report.py   # PDF compliance reports
 ├── scripts/
-│   ├── seed.py                      # Faker-based seed
-│   ├── seed_llm.py                  # LLM-powered seed
-│   └── test_agent_e2e.py            # End-to-end agent test
-├── tests/                           # 61 tests
-│   ├── test_agent.py                # Agent import, callbacks, tool wiring
-│   ├── test_data_generator.py       # Pydantic models, faker generation
-│   ├── test_server.py               # FastAPI endpoints
-│   └── test_tools.py                # Audit log, redaction, schema fetch, reports
-├── deploy/
-│   ├── Dockerfile                   # Multi-stage, uv + Node.js for MCP
-│   └── cloudbuild.yaml              # Cloud Run (global location for Vertex AI)
-└── uv.lock
+│   ├── chat.py               # Terminal chat client
+│   ├── seed_llm.py           # Database seed tool
+│   ├── pre_checks.py         # System readiness checks
+│   └── test_chat.py          # SSE endpoint tester
+├── tests/                    # 68 passing tests
+│   ├── test_agent.py         # Agent callbacks and wiring
+│   ├── test_data_generator.py  # Models and prompt building
+│   ├── test_server.py        # FastAPI endpoints
+│   └── test_tools.py         # Schema, audit, encryption, reports
+└── deploy/
+    ├── Dockerfile
+    └── cloudbuild.yaml       # Cloud Run deployment
 ```
+
+---
 
 ## Configuration
 
-| Variable | Purpose | Default |
-|----------|---------|---------|
-| `GOOGLE_CLOUD_PROJECT` | GCP project (Vertex AI) | — |
-| `GOOGLE_CLOUD_LOCATION` | Vertex AI location | `global` |
-| `GOOGLE_GENAI_USE_VERTEXAI` | Use Vertex AI auth | `true` |
-| `GEMINI_API_KEY` | Fallback Gemini API key | — |
-| `MONGODB_URI` | Read-only MongoDB connection | `mongodb://host.docker.internal:27017` |
-| `MONGODB_URI_WRITER` | Write-capable connection for encryption | `mongodb://host.docker.internal:27017` |
-| `COMPLYR_HOME` | Runtime data directory | `os.getcwd()` |
-| `AUDIT_LOG_PATH` | Path to JSONL audit log | `{COMPLYR_HOME}/audit.jsonl` |
+| Variable | What it does |
+|----------|-------------|
+| `GOOGLE_CLOUD_PROJECT` | Your GCP project ID |
+| `GOOGLE_GENAI_USE_VERTEXAI` | Use Vertex AI (set to `true`) |
+| `MONGODB_URI` | MongoDB connection string |
+| `AUDIT_LOG_PATH` | Where to save the audit log |
 
-**Note:** `MONGODB_URI` uses `host.docker.internal` because the MCP server runs
-in a Docker container that needs to reach the host's MongoDB. For direct
-pymongo connections (schema fetcher, encryption), the connection string can
-use `localhost` since pymongo runs in the Python process.
+Copy `.env.example` to `.env` and set your values.
+
+---
 
 ## Testing
 
 ```bash
-# Unit tests (no external dependencies)
-pytest tests/ -v        # 61 tests
-
-# End-to-end test (requires Docker MongoDB + Vertex AI)
-uv run python scripts/test_agent_e2e.py
+python scripts/pre_checks.py    # 25 system readiness checks
+pytest tests/ -v                # 68 tests
+python scripts/test_chat.py "list collections"   # Test SSE chat
 ```
 
-Test layers:
-- **Unit** (49) — tool functions in isolation (mock MongoDB), Pydantic validation, faker generation
-- **Agent** (12) — import, callback signatures, PII redaction logic, error handling
-- **Integration** — FastAPI endpoints with TestClient
-- **E2E** — full agent run against Docker MongoDB + MCP server + Vertex AI
+---
 
 ## Deployment
 
 ```bash
-# Build and deploy
-gcloud builds submit --config deploy/cloudbuild.yaml
+# Reads .env and deploys to Cloud Run
+.\scripts\deploy.ps1
 ```
 
-The Cloud Run deployment uses Vertex AI (`global` location, not `us-central1`)
-and requires Cloud Run, Vertex AI, Secret Manager, and Cloud Build APIs.
+The deployed agent connects to MongoDB Atlas via the URI in `.env`. MCP transport switches to `npx` mode (no Docker needed on Cloud Run).
 
-The deployed agent connects to MongoDB Atlas (not Docker) — update secrets
-for `MONGODB_URI` and `MONGODB_URI_WRITER` accordingly.
+Demo URL: `https://complyr-69378957722.us-central1.run.app`
+
+## Demo Databases
+
+Two company profiles are pre-seeded on Atlas for the demo:
+
+| Company | Domain | Database | Collections | Docs |
+|---------|--------|----------|-------------|------|
+| HealthFirst Medical | Healthcare (HIPAA) | `complyr_healthfirst` | 10 | 115 |
+| PayStream | Fintech (PCI-DSS) | `complyr_paystream` | 4 | 89 |
+
+To reseed: `python scripts/seed_llm.py --company all --patients 10 --customers 10`
 
 ## License
 
-MIT — built for the Google Cloud Rapid Agent Hackathon 2026.
+MIT — Google Cloud Rapid Agent Hackathon 2026
