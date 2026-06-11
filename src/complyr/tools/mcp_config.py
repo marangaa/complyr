@@ -1,11 +1,11 @@
 """MongoDB MCP server configuration for Complyr.
 
-Connects via the official mongodb/mongodb-mcp-server Docker image using stdio
-transport (the standard pattern from MongoDB docs). The container is ephemeral
-— ADK spawns it via `docker run --rm -i`, communicates over stdio, and the
-container auto-removes on disconnect.
+Two transports:
+  - Docker (default, local dev): `docker run --rm -i mongodb/mongodb-mcp-server`
+  - npx (Cloud Run):        `npx -y mongodb-mcp-server`
+    Set MCP_TRANSPORT=npx to use npx mode.
 
-Only read/metadata tools are exposed; write operations are excluded.
+Read-only mode is always enabled — only list/read/metadata tools are exposed.
 """
 
 import os
@@ -13,7 +13,6 @@ import os
 from google.adk.tools.mcp_tool.mcp_toolset import StdioConnectionParams
 from mcp import StdioServerParameters
 
-# Explicit tool whitelist — only these tools appear in the agent's tool list.
 MONGO_MCP_TOOL_FILTER = [
     "list-databases",
     "list-collections",
@@ -31,31 +30,39 @@ MONGO_MCP_TOOL_FILTER = [
 ]
 
 MONGO_MCP_TOOL_PREFIX = "mongo_"
-
-# Timeout for MCP server startup (seconds)
 MCP_CONNECT_TIMEOUT = 15.0
 
 
 def get_mcp_connection_params() -> StdioConnectionParams:
-    """Build StdioConnectionParams that spawn an ephemeral Docker container.
+    """Build StdioConnectionParams for the MongoDB MCP server.
 
-    Pattern matches the official MongoDB MCP Server docs:
-    https://hub.docker.com/r/mongodb/mongodb-mcp-server#option-b-with-mongodb-connection-string
-
-    The container runs in read-only mode so no create/update/delete tools
-    are registered.
+    Uses Docker by default. Set MCP_TRANSPORT=npx for Cloud Run
+    (where containers can't spawn Docker subprocesses).
     """
     uri = os.environ.get("MONGODB_URI", "mongodb://localhost:27017")
-    server_params = StdioServerParameters(
-        command="docker",
-        args=[
-            "run", "--rm", "-i",
-            "-e", f"MDB_MCP_CONNECTION_STRING={uri}",
-            "-e", "MDB_MCP_TELEMETRY=disabled",
-            "mongodb/mongodb-mcp-server:latest",
-            "--readOnly",
-        ],
-    )
+    transport = os.environ.get("MCP_TRANSPORT", "docker")
+
+    if transport == "npx":
+        server_params = StdioServerParameters(
+            command="npx",
+            args=["-y", "mongodb-mcp-server", "--readOnly"],
+            env={
+                "MDB_MCP_CONNECTION_STRING": uri,
+                "MDB_MCP_TELEMETRY": "disabled",
+            },
+        )
+    else:
+        server_params = StdioServerParameters(
+            command="docker",
+            args=[
+                "run", "--rm", "-i",
+                "-e", f"MDB_MCP_CONNECTION_STRING={uri}",
+                "-e", "MDB_MCP_TELEMETRY=disabled",
+                "mongodb/mongodb-mcp-server:latest",
+                "--readOnly",
+            ],
+        )
+
     return StdioConnectionParams(
         server_params=server_params,
         timeout=MCP_CONNECT_TIMEOUT,

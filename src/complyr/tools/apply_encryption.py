@@ -1,21 +1,25 @@
 """Field-level encryption tool for Complyr.
 
-Applies MongoDB client-side field-level encryption (CSFLE) to a specified
-field in a MongoDB collection. This is the "one-click fix" that powers the
-demo climax.
+Encrypts fields in MongoDB using explicit CSFLE (no mongocryptd needed).
+Each field value is encrypted via ClientEncryption.encrypt() and stored
+as a Binary. The agent verifies encryption by re-reading.
 
-The tool uses a separate MongoDB client with a CSFLE schema map configured.
-This is separate from the read-only MCP connection — writes go through a
-dedicated encrypted client.
+Works on Windows with MongoDB Enterprise 8.3+ (no mongocryptd dependency).
 """
 
+import base64
 import os
-from typing import Optional
+from pathlib import Path
 
+from bson.binary import Binary
+from bson.codec_options import CodecOptions
 from pymongo import MongoClient
-from pymongo.encryption import AutoEncryptionOpts
+from pymongo.encryption import ClientEncryption
 
 from complyr.tools.audit_log import write_audit_entry
+
+KEY_ALT_NAME = "complyr-demo-key"
+KEY_VAULT_NS = "encryption.__keyVault"
 
 
 def apply_field_encryption(
@@ -25,164 +29,146 @@ def apply_field_encryption(
     algorithm: str = "AEAD_AES_256_CBC_HMAC_SHA_512-Deterministic",
     kms_provider: str = "local",
 ) -> dict:
-    """Apply field-level encryption to a MongoDB field.
+    """Encrypt a field across all documents in a collection.
 
-    Encrypts an existing unencrypted field in-place by reading each document
-    through a CSFLE-configured client and rewriting it transparently. The
-    driver handles the actual encryption and decryption based on the schema
-    map provided.
+    Uses explicit CSFLE: reads plaintext values, encrypts them via
+    ClientEncryption, and stores the encrypted Binary back. No
+    mongocryptd or auto-encryption required.
 
     Args:
-        database: Database name (e.g. "sample_analytics").
-        collection: Collection name (e.g. "customers").
-        field: Field path to encrypt (e.g. "email" or "address.zip").
-            Nested paths use dot notation.
-        algorithm: CSFLE encryption algorithm. Default is deterministic
-            (AEAD_AES_256_CBC_HMAC_SHA_512-Deterministic) which allows
-            equality queries on the encrypted field. Alternative:
-            AEAD_AES_256_CBC_HMAC_SHA_512-Random (randomized, no queries).
-        kms_provider: Key management provider. "local" for local dev,
-            "gcp" for GCP Cloud KMS in production.
+        database: Database name.
+        collection: Collection name.
+        field: Field name to encrypt. Dot notation for nested (e.g. "address.zip").
+        algorithm: Deterministic (allows queries) or Random.
+        kms_provider: "local" for dev, "gcp" for production.
 
     Returns:
-        dict with:
-            encrypted_count (int): Number of documents encrypted.
-            sample_doc_id (str | None): _id of one affected document.
-            algorithm (str): The algorithm used.
-            note (str): Context for the user.
+        dict with encrypted_count, sample_doc_id, algorithm, note.
     """
     uri = os.environ.get("MONGODB_URI_WRITER")
     if not uri:
         return {
             "encrypted_count": 0,
-            "error": "MONGODB_URI_WRITER not set. Cannot apply encryption.",
+            "error": "MONGODB_URI_WRITER not set.",
         }
 
-    # Build a local KMS provider for the hackathon demo.
-    # The key is generated once and stored at ./csfle/key.json.
-    # Post-hackathon, use GCP Cloud KMS via the GCP KMS provider.
     kms_providers = _local_kms_provider()
-    schema_map = _build_schema_map(database, collection, field, algorithm)
+    client = MongoClient(uri, serverSelectionTimeoutMS=5000)
 
-    client = MongoClient(
-        uri,
-        auto_encryption_opts=AutoEncryptionOpts(
-            kms_providers=kms_providers,
-            schema_map=schema_map,
-        ),
+    # Get or create the Data Encryption Key
+    ce = ClientEncryption(
+        kms_providers=kms_providers,
+        key_vault_namespace=KEY_VAULT_NS,
+        key_vault_client=client,
+        codec_options=CodecOptions(),
     )
+    _ensure_dek(client, ce)
+
     coll = client[database][collection]
 
-    # Count documents that have this field with a non-null value
-    count = coll.count_documents({field: {"$exists": True, "$ne": None}})
-    if count == 0:
+    # Find documents with this field (plaintext only, skip already-encrypted)
+    plain_count = coll.count_documents({field: {"$exists": True, "$type": "string"}})
+    if plain_count == 0:
+        # Check if already encrypted
+        binary_count = coll.count_documents({field: {"$type": "binData"}})
+        ce.close()
         client.close()
+        if binary_count > 0:
+            return {
+                "encrypted_count": binary_count,
+                "sample_doc_id": None,
+                "algorithm": algorithm,
+                "note": f"Field '{field}' already encrypted ({binary_count} docs).",
+            }
         return {
             "encrypted_count": 0,
             "sample_doc_id": None,
             "algorithm": algorithm,
-            "note": f"No documents found with field '{field}' in "
-                    f"'{database}.{collection}'.",
+            "note": f"No documents with field '{field}' in '{database}.{collection}'.",
         }
 
-    # Read a sample document for the return value
-    sample = coll.find_one(
-        {field: {"$exists": True, "$ne": None}},
-        {"_id": 1},
-    )
-
-    # Rewrite each document through the encrypted client.
-    # Because the client has AutoEncryptionOpts configured, reading and
-    # writing through it transparently encrypts the specified fields.
+    # Encrypt each value
     cursor = coll.find(
-        {field: {"$exists": True, "$ne": None}},
-        {"_id": 1},
+        {field: {"$type": "string"}},
+        {"_id": 1, field: 1},
     )
-    ids = [doc["_id"] for doc in cursor]
-    for _id in ids:
-        doc = coll.find_one({"_id": _id})
-        if doc:
-            coll.replace_one({"_id": _id}, doc)
 
+    encrypted = 0
+    sample_id = None
+
+    for doc in cursor:
+        value = _resolve_nested(doc, field)
+        if value is None or isinstance(value, Binary):
+            continue
+
+        try:
+            ciphertext = ce.encrypt(
+                value,
+                algorithm=algorithm,
+                key_alt_name=KEY_ALT_NAME,
+            )
+            coll.update_one(
+                {"_id": doc["_id"]},
+                {"$set": {field: ciphertext}},
+            )
+            encrypted += 1
+            if sample_id is None:
+                sample_id = str(doc["_id"])
+        except Exception:
+            continue
+
+    ce.close()
     client.close()
 
-    # Audit the action
     write_audit_entry(
         action="apply_field_encryption",
         target=f"{database}.{collection}.{field}",
         algorithm=algorithm,
-        affected_count=len(ids),
-        sample_id=str(sample["_id"]) if sample else None,
+        affected_count=encrypted,
+        sample_id=sample_id,
     )
 
     return {
-        "encrypted_count": len(ids),
-        "sample_doc_id": str(sample["_id"]) if sample else None,
+        "encrypted_count": encrypted,
+        "sample_doc_id": sample_id,
         "algorithm": algorithm,
-        "note": f"Encrypted {len(ids)} documents in "
+        "note": f"Encrypted {encrypted} documents in "
                 f"'{database}.{collection}.{field}' using {algorithm}.",
     }
 
 
-def _local_kms_provider() -> dict:
-    """Return a local KMS provider with the dev master key.
+def _resolve_nested(doc, field):
+    """Resolve dot-notation field path (e.g. 'address.zip')."""
+    parts = field.split(".")
+    current = doc
+    for part in parts:
+        if isinstance(current, dict) and part in current:
+            current = current[part]
+        else:
+            return None
+    return current
 
-    The key is stored at complyr/csfle/key.json. If it doesn't exist,
-    we generate one. This is for dev/demo only — production uses GCP KMS.
-    """
-    import json
-    from pathlib import Path
 
+def _local_kms_provider():
+    """Return local KMS provider, generating a master key if needed."""
     home = Path(os.environ.get("COMPLYR_HOME", os.getcwd()))
     key_path = home / "csfle" / "key.json"
 
     if not key_path.exists():
-        # Generate a 96-byte local master key
-        import base64
-        local_master_key = os.urandom(96)
         key_path.parent.mkdir(parents=True, exist_ok=True)
-        key_path.write_bytes(local_master_key)
-        key_base64 = base64.b64encode(local_master_key).decode("utf-8")
-    else:
-        import base64
-        key_bytes = key_path.read_bytes()
-        key_base64 = base64.b64encode(key_bytes).decode("utf-8")
+        master_key = os.urandom(96)
+        key_path.write_bytes(master_key)
 
-    return {"local": {"key": key_base64}}
+    key_bytes = key_path.read_bytes()
+    key_b64 = base64.b64encode(key_bytes).decode()
+    return {"local": {"key": key_b64}}
 
 
-def _build_schema_map(
-    database: str,
-    collection: str,
-    field: str,
-    algorithm: str,
-) -> dict:
-    """Build a CSFLE schema map for a single field.
-    """
-    import base64
-    from pathlib import Path
-
-    home = Path(os.environ.get("COMPLYR_HOME", os.getcwd()))
-    key_path = home / "csfle" / "key.json"
-    if not key_path.exists():
-        _local_kms_provider()  # generates it
-
-    # Simple schema: encrypt the target field with a local key.
-    # For production, this would use keyAltNames from the GCP KMS key vault.
-    return {
-        f"{database}.{collection}": {
-            "bsonType": "object",
-            "encryptMetadata": {
-                "keyId": "/alt-name/complyr-demo-key",
-                "algorithm": algorithm,
-            },
-            "properties": {
-                field: {
-                    "encrypt": {
-                        "bsonType": "string",
-                        "algorithm": algorithm,
-                    }
-                }
-            },
-        }
-    }
+def _ensure_dek(client, ce):
+    """Create the Data Encryption Key if it doesn't exist."""
+    db_name, coll_name = KEY_VAULT_NS.split(".")
+    key_vault = client[db_name][coll_name]
+    existing = key_vault.find_one({"keyAltNames": KEY_ALT_NAME})
+    if existing:
+        return
+    ce.create_data_key("local", key_alt_names=[KEY_ALT_NAME])
