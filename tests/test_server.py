@@ -1,8 +1,7 @@
 """Tests for the FastAPI server endpoints."""
+import json
 import warnings
-from pathlib import Path
 
-import pytest
 from fastapi.testclient import TestClient
 
 warnings.filterwarnings("ignore", category=DeprecationWarning)
@@ -24,15 +23,14 @@ class TestServerHealth:
         resp = client.get("/")
         assert resp.status_code == 200
         assert "Complyr" in resp.text
+        assert "chat/stream" in resp.text
 
-    def test_chat_empty_message(self):
-        resp = client.post("/chat", data={"message": ""})
+    def test_status_endpoint(self):
+        resp = client.get("/status")
         assert resp.status_code == 200
-
-    def test_chat_returns_html(self):
-        resp = client.post("/chat", data={"message": "hello"})
-        assert resp.status_code == 200
-        assert "msg agent" in resp.text
+        data = resp.json()
+        assert "status" in data
+        assert "mongo" in data
 
     def test_reports_list(self):
         resp = client.get("/reports")
@@ -43,15 +41,11 @@ class TestServerHealth:
         assert resp.status_code == 404
 
 
-class TestFormatter:
-    def test_code_block_formatting(self):
-        from complyr.server import _format_response
-        text = "Here is some `inline code` and a block:\n```python\nx = 1\n```"
-        result = _format_response(text)
-        assert "<code>inline code</code>" in result
-        assert "<pre>" in result
+class TestChatStream:
+    def test_chat_stream_missing_message(self):
+        resp = client.get("/chat/stream")
+        assert resp.status_code == 422  # validation error
 
-    def test_simple_text(self):
-        from complyr.server import _format_response
-        result = _format_response("Hello\nWorld")
-        assert "<br>" in result
+    def test_chat_stream_empty_message(self):
+        resp = client.get("/chat/stream", params={"message": ""})
+        assert resp.status_code == 200
